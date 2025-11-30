@@ -370,12 +370,39 @@ func viewUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		currentView.OrderByDirection = viewUpdateArgs.orderByDirection
 	}
 
-	viewRes, err := cubClientNew.UpdateViewWithResponse(ctx, spaceID, currentView.ViewID, *currentView)
-	if cubapi.IsAPIError(err, viewRes) {
-		return cubapi.InterpretErrorGeneric(err, viewRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.View, *goclientnew.UpdateViewResponse]{
+		Attempts: retryAttempts,
+		Current:  currentView,
+		DoUpdate: func(curr *goclientnew.View) (*goclientnew.UpdateViewResponse, error) {
+			return cubClientNew.UpdateViewWithResponse(ctx, spaceID, currentView.ViewID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateViewResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.View, error) {
+			return apiGetViewFromSlug(currentView.ViewID.String(), "*")
+		},
+		IsSuccess: func(res *goclientnew.UpdateViewResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateViewResponse) *goclientnew.View {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateViewResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	viewDetails := viewRes.JSON200
+	viewDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(viewDetails, "view", args[0], viewDetails.ViewID.String(), displayViewDetails)
 	return nil
 }

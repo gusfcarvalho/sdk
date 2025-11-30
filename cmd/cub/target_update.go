@@ -146,12 +146,44 @@ func targetUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	// If this was set from stdin, it will be overridden
 	currentTarget.Target.SpaceID = spaceID
 
-	targetRes, err := cubClientNew.UpdateTargetWithResponse(ctx, spaceID, currentTarget.Target.TargetID, *currentTarget.Target)
-	if cubapi.IsAPIError(err, targetRes) {
-		return cubapi.InterpretErrorGeneric(err, targetRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Target, *goclientnew.UpdateTargetResponse]{
+		Attempts: retryAttempts,
+		Current:  currentTarget.Target,
+		DoUpdate: func(curr *goclientnew.Target) (*goclientnew.UpdateTargetResponse, error) {
+			return cubClientNew.UpdateTargetWithResponse(ctx, spaceID, currentTarget.Target.TargetID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateTargetResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.Target, error) {
+			t, err := apiGetTargetFromSlug(currentTarget.Target.TargetID.String(), selectedSpaceID, "*")
+			if err != nil {
+				return nil, err
+			}
+			return t.Target, nil
+		},
+		IsSuccess: func(res *goclientnew.UpdateTargetResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateTargetResponse) *goclientnew.Target {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateTargetResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	targetDetails := targetRes.JSON200
+	targetDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
+
 	extendedDetails := &goclientnew.ExtendedTarget{Target: targetDetails}
 	displayUpdateResults(extendedDetails, "target", args[0], targetDetails.TargetID.String(), displayTargetDetails)
 	return nil

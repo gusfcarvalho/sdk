@@ -237,12 +237,39 @@ func tagUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	// If this was set from stdin, it will be overridden
 	currentTag.SpaceID = spaceID
 
-	tagRes, err := cubClientNew.UpdateTagWithResponse(ctx, spaceID, currentTag.TagID, *currentTag)
-	if cubapi.IsAPIError(err, tagRes) {
-		return cubapi.InterpretErrorGeneric(err, tagRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Tag, *goclientnew.UpdateTagResponse]{
+		Attempts: retryAttempts,
+		Current:  currentTag,
+		DoUpdate: func(curr *goclientnew.Tag) (*goclientnew.UpdateTagResponse, error) {
+			return cubClientNew.UpdateTagWithResponse(ctx, spaceID, currentTag.TagID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateTagResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.Tag, error) {
+			return apiGetTagFromSlug(currentTag.TagID.String(), "*")
+		},
+		IsSuccess: func(res *goclientnew.UpdateTagResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateTagResponse) *goclientnew.Tag {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateTagResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	tagDetails := tagRes.JSON200
+	tagDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(tagDetails, "tag", args[0], tagDetails.TagID.String(), displayTagDetails)
 	return nil
 }

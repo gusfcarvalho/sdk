@@ -368,12 +368,39 @@ func linkUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	currentLink.ToUnitID = toUnitID
 	currentLink.ToSpaceID = uuid.MustParse(toSpaceID)
 
-	linkRes, err := cubClientNew.UpdateLinkWithResponse(ctx, spaceID, currentLink.LinkID, *currentLink)
-	if cubapi.IsAPIError(err, linkRes) {
-		return cubapi.InterpretErrorGeneric(err, linkRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Link, *goclientnew.UpdateLinkResponse]{
+		Attempts: retryAttempts,
+		Current:  currentLink,
+		DoUpdate: func(curr *goclientnew.Link) (*goclientnew.UpdateLinkResponse, error) {
+			return cubClientNew.UpdateLinkWithResponse(ctx, spaceID, currentLink.LinkID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateLinkResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.Link, error) {
+			return apiGetLinkFromSlug(currentLink.LinkID.String(), "*")
+		},
+		IsSuccess: func(res *goclientnew.UpdateLinkResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateLinkResponse) *goclientnew.Link {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateLinkResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	linkDetails := linkRes.JSON200
+	linkDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(linkDetails, "link", args[0], linkDetails.LinkID.String(), displayLinkDetails)
 	if wait {
 		if !quiet {

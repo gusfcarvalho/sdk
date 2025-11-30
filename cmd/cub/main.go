@@ -903,6 +903,12 @@ func addStandardGetFlags(cmd *cobra.Command) {
 	addStandardDisplayFlags(cmd)
 }
 
+var retryAttempts int
+
+func enableRetryAttemptsFlag(cmd *cobra.Command) {
+	cmd.Flags().IntVar(&retryAttempts, "retry-attempts", 3, "number of times to retry update on conflict")
+}
+
 func addStandardUpdateFlags(cmd *cobra.Command) {
 	enableLabelFlag(cmd)
 	enableDeleteGateFlag(cmd)
@@ -910,6 +916,7 @@ func addStandardUpdateFlags(cmd *cobra.Command) {
 	enableReplaceFlag(cmd)
 	enableFilenameFlag(cmd)
 	addStandardDisplayFlags(cmd)
+	enableRetryAttemptsFlag(cmd)
 }
 
 func addStandardDeleteFlags(cmd *cobra.Command) {

@@ -547,7 +547,42 @@ func unitUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	if isPatch {
 		unitDetails, err = patchUnit(spaceID, currentUnit.UnitID, newParams, patchData)
 	} else {
-		unitDetails, err = updateUnit(spaceID, currentUnit, newParams)
+		ignoredFields := []string{"Version"}
+
+		retryer := OptimisticLockRetryer[*goclientnew.Unit, *goclientnew.UpdateUnitResponse]{
+			Attempts: retryAttempts,
+			Current:  currentUnit,
+			// doUpdate
+			DoUpdate: func(curr *goclientnew.Unit) (*goclientnew.UpdateUnitResponse, error) {
+				return cubClientNew.UpdateUnitWithResponse(ctx, spaceID, currentUnit.UnitID, newParams, *curr)
+			},
+			// isConflict
+			IsConflict: func(res *goclientnew.UpdateUnitResponse, err error) bool {
+				return res.StatusCode() == 409
+			},
+			// getLatest
+			GetLatest: func() (*goclientnew.Unit, error) {
+				return apiGetUnitInSpace(currentUnit.UnitID.String(), spaceID.String(), "*")
+			},
+			// isSuccess
+			IsSuccess: func(res *goclientnew.UpdateUnitResponse) bool {
+				return res.JSON200 != nil
+			},
+			// getResult
+			GetResult: func(res *goclientnew.UpdateUnitResponse) *goclientnew.Unit {
+				return res.JSON200
+			},
+			// getError
+			GetError: func(res *goclientnew.UpdateUnitResponse, err error) error {
+				return cubapi.InterpretErrorGeneric(err, res)
+			},
+			// logFunc
+			LogFunc: func(format string, args ...any) {
+				fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+			},
+			IgnoredFields: ignoredFields,
+		}
+		unitDetails, err = retryer.UpdateWithRetry()
 	}
 	if err != nil {
 		return err

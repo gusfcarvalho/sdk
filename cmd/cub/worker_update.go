@@ -131,12 +131,39 @@ func bridgeworkerUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	// If this was set from stdin, it will be overridden
 	currentBridgeworker.SpaceID = spaceID
 
-	bridgeWorkerRes, err := cubClientNew.UpdateBridgeWorkerWithResponse(ctx, spaceID, currentBridgeworker.BridgeWorkerID, *currentBridgeworker)
-	if cubapi.IsAPIError(err, bridgeWorkerRes) {
-		return cubapi.InterpretErrorGeneric(err, bridgeWorkerRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.BridgeWorker, *goclientnew.UpdateBridgeWorkerResponse]{
+		Attempts: retryAttempts,
+		Current:  currentBridgeworker,
+		DoUpdate: func(curr *goclientnew.BridgeWorker) (*goclientnew.UpdateBridgeWorkerResponse, error) {
+			return cubClientNew.UpdateBridgeWorkerWithResponse(ctx, spaceID, currentBridgeworker.BridgeWorkerID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateBridgeWorkerResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.BridgeWorker, error) {
+			return apiGetBridgeWorkerFromSlug(currentBridgeworker.BridgeWorkerID.String(), "*")
+		},
+		IsSuccess: func(res *goclientnew.UpdateBridgeWorkerResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateBridgeWorkerResponse) *goclientnew.BridgeWorker {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateBridgeWorkerResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	bridgeworkerDetails := bridgeWorkerRes.JSON200
+	bridgeworkerDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(bridgeworkerDetails, "bridgeworker", args[0], bridgeworkerDetails.BridgeWorkerID.String(), displayWorkerDetails)
 	return nil
 }

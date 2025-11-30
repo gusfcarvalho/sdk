@@ -113,10 +113,10 @@ func spaceUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return errors.New("space identifier is required for single space update")
 	}
 
-	return runSingleSpaceUpdate(args)
+	return runSingleSpaceUpdate(cmd, args)
 }
 
-func runSingleSpaceUpdate(args []string) error {
+func runSingleSpaceUpdate(cmd *cobra.Command, args []string) error {
 	currentSpace, err := apiGetSpaceFromSlug(args[0], "*") // get all fields for RMW
 	if err != nil {
 		return err
@@ -190,12 +190,48 @@ func runSingleSpaceUpdate(args []string) error {
 		newBody.WhereTrigger = spaceUpdateArgs.whereTrigger
 	}
 
-	spaceRes, err := cubClientNew.UpdateSpaceWithResponse(ctx, currentSpaceID, *newBody)
-	if cubapi.IsAPIError(err, spaceRes) {
-		return cubapi.InterpretErrorGeneric(err, spaceRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Space, *goclientnew.UpdateSpaceResponse]{
+		Attempts: retryAttempts,
+		Current:  newBody,
+		// doUpdate
+		DoUpdate: func(curr *goclientnew.Space) (*goclientnew.UpdateSpaceResponse, error) {
+			return cubClientNew.UpdateSpaceWithResponse(ctx, currentSpaceID, *curr)
+		},
+		// isConflict
+		IsConflict: func(res *goclientnew.UpdateSpaceResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		// getLatest
+		GetLatest: func() (*goclientnew.Space, error) {
+			return apiGetSpace(currentSpaceID.String(), "*")
+		},
+		// isSuccess
+		IsSuccess: func(res *goclientnew.UpdateSpaceResponse) bool {
+			return res.JSON200 != nil
+		},
+		// getResult
+		GetResult: func(res *goclientnew.UpdateSpaceResponse) *goclientnew.Space {
+			return res.JSON200
+		},
+		// getError
+		GetError: func(res *goclientnew.UpdateSpaceResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		// logFunc
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	spaceDetails := spaceRes.JSON200
+	spaceDetails, err := retryer.UpdateWithRetry()
+
+	if err != nil {
+		return err
+	}
+
 	displayUpdateResults(spaceDetails, "space", args[0], spaceDetails.SpaceID.String(), displaySpaceDetails)
 
 	return nil

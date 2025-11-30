@@ -300,12 +300,40 @@ func invocationUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	invokeArgs := args[3:]
 	newArgs := parseFunctionArguments(invokeArgs)
 	currentInvocation.Arguments = newArgs
-	invocationRes, err := cubClientNew.UpdateInvocationWithResponse(ctx, spaceID, currentInvocation.InvocationID, *currentInvocation)
-	if cubapi.IsAPIError(err, invocationRes) {
-		return cubapi.InterpretErrorGeneric(err, invocationRes)
+
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Invocation, *goclientnew.UpdateInvocationResponse]{
+		Attempts: retryAttempts,
+		Current:  currentInvocation,
+		DoUpdate: func(curr *goclientnew.Invocation) (*goclientnew.UpdateInvocationResponse, error) {
+			return cubClientNew.UpdateInvocationWithResponse(ctx, spaceID, currentInvocation.InvocationID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateInvocationResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.Invocation, error) {
+			return apiGetInvocationFromSlug(currentInvocation.InvocationID.String(), "*")
+		},
+		IsSuccess: func(res *goclientnew.UpdateInvocationResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateInvocationResponse) *goclientnew.Invocation {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateInvocationResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	invocationDetails := invocationRes.JSON200
+	invocationDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(invocationDetails, "invocation", args[0], invocationDetails.InvocationID.String(), displayInvocationDetails)
 	return nil
 }

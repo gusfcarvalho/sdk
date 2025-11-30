@@ -310,12 +310,39 @@ func filterUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		currentFilter.FromSpaceID = &fromSpaceID
 	}
 
-	filterRes, err := cubClientNew.UpdateFilterWithResponse(ctx, spaceID, currentFilter.FilterID, *currentFilter)
-	if cubapi.IsAPIError(err, filterRes) {
-		return cubapi.InterpretErrorGeneric(err, filterRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Filter, *goclientnew.UpdateFilterResponse]{
+		Attempts: retryAttempts,
+		Current:  currentFilter,
+		DoUpdate: func(curr *goclientnew.Filter) (*goclientnew.UpdateFilterResponse, error) {
+			return cubClientNew.UpdateFilterWithResponse(ctx, spaceID, currentFilter.FilterID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateFilterResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.Filter, error) {
+			return apiGetFilterFromSlug(currentFilter.FilterID.String(), "*", spaceID.String())
+		},
+		IsSuccess: func(res *goclientnew.UpdateFilterResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateFilterResponse) *goclientnew.Filter {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateFilterResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	filterDetails := filterRes.JSON200
+	filterDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(filterDetails, "filter", args[0], filterDetails.FilterID.String(), displayFilterDetails)
 	return nil
 }

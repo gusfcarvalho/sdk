@@ -252,12 +252,39 @@ func changesetUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		currentChangeSet.Description = changesetUpdateArgs.description
 	}
 
-	changesetRes, err := cubClientNew.UpdateChangeSetWithResponse(ctx, spaceID, currentChangeSet.ChangeSetID, *currentChangeSet)
-	if cubapi.IsAPIError(err, changesetRes) {
-		return cubapi.InterpretErrorGeneric(err, changesetRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.ChangeSet, *goclientnew.UpdateChangeSetResponse]{
+		Attempts: retryAttempts,
+		Current:  currentChangeSet,
+		DoUpdate: func(curr *goclientnew.ChangeSet) (*goclientnew.UpdateChangeSetResponse, error) {
+			return cubClientNew.UpdateChangeSetWithResponse(ctx, spaceID, currentChangeSet.ChangeSetID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateChangeSetResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.ChangeSet, error) {
+			return apiGetChangeSetFromSlugInSpace(currentChangeSet.ChangeSetID.String(), spaceID.String(), "*")
+		},
+		IsSuccess: func(res *goclientnew.UpdateChangeSetResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateChangeSetResponse) *goclientnew.ChangeSet {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateChangeSetResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	changesetDetails := changesetRes.JSON200
+	changesetDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(changesetDetails, "changeset", args[0], changesetDetails.ChangeSetID.String(), displayChangeSetDetails)
 	return nil
 }

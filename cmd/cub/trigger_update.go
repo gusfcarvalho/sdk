@@ -440,12 +440,44 @@ func triggerUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		newArgs := parseFunctionArguments(invokeArgs)
 		currentTrigger.Trigger.Arguments = newArgs
 	}
-	triggerRes, err := cubClientNew.UpdateTriggerWithResponse(ctx, spaceID, currentTrigger.Trigger.TriggerID, *currentTrigger.Trigger)
-	if cubapi.IsAPIError(err, triggerRes) {
-		return cubapi.InterpretErrorGeneric(err, triggerRes)
+
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Trigger, *goclientnew.UpdateTriggerResponse]{
+		Attempts: retryAttempts,
+		Current:  currentTrigger.Trigger,
+		DoUpdate: func(curr *goclientnew.Trigger) (*goclientnew.UpdateTriggerResponse, error) {
+			return cubClientNew.UpdateTriggerWithResponse(ctx, spaceID, currentTrigger.Trigger.TriggerID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateTriggerResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.Trigger, error) {
+			t, err := apiGetTriggerFromSlug(currentTrigger.Trigger.TriggerID.String(), "*")
+			if err != nil {
+				return nil, err
+			}
+			return t.Trigger, nil
+		},
+		IsSuccess: func(res *goclientnew.UpdateTriggerResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateTriggerResponse) *goclientnew.Trigger {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateTriggerResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
 
-	triggerDetails := triggerRes.JSON200
+	triggerDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(triggerDetails, "trigger", args[0], triggerDetails.TriggerID.String(), displayTriggerDetails)
 	return nil
 }

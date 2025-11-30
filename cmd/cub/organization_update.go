@@ -4,6 +4,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/confighub/sdk/cubapi"
 	goclientnew "github.com/confighub/sdk/openapi/goclient-new"
 	"github.com/spf13/cobra"
@@ -64,11 +66,39 @@ func organizationUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	orgRes, err := cubClientNew.UpdateOrganizationWithResponse(ctx, currentOrganization.OrganizationID, *currentOrganization)
-	if cubapi.IsAPIError(err, orgRes) {
-		return cubapi.InterpretErrorGeneric(err, orgRes)
+	ignoredFields := []string{"Version"}
+
+	retryer := OptimisticLockRetryer[*goclientnew.Organization, *goclientnew.UpdateOrganizationResponse]{
+		Attempts: retryAttempts,
+		Current:  currentOrganization,
+		DoUpdate: func(curr *goclientnew.Organization) (*goclientnew.UpdateOrganizationResponse, error) {
+			return cubClientNew.UpdateOrganizationWithResponse(ctx, currentOrganization.OrganizationID, *curr)
+		},
+		IsConflict: func(res *goclientnew.UpdateOrganizationResponse, err error) bool {
+			return res.StatusCode() == 409
+		},
+		GetLatest: func() (*goclientnew.Organization, error) {
+			return apiGetOrganizationFromSlug(currentOrganization.OrganizationID.String(), "*")
+		},
+		IsSuccess: func(res *goclientnew.UpdateOrganizationResponse) bool {
+			return res.JSON200 != nil
+		},
+		GetResult: func(res *goclientnew.UpdateOrganizationResponse) *goclientnew.Organization {
+			return res.JSON200
+		},
+		GetError: func(res *goclientnew.UpdateOrganizationResponse, err error) error {
+			return cubapi.InterpretErrorGeneric(err, res)
+		},
+		LogFunc: func(format string, args ...any) {
+			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
+		},
+		IgnoredFields: ignoredFields,
 	}
-	organizationDetails := orgRes.JSON200
+
+	organizationDetails, err := retryer.UpdateWithRetry()
+	if err != nil {
+		return err
+	}
 	displayUpdateResults(organizationDetails, "organization", args[0], organizationDetails.OrganizationID.String(), displayOrganizationDetails)
 	return nil
 }
