@@ -178,6 +178,12 @@ func tagUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge
+	originalTag, err := DeepCopy(currentTag)
+	if err != nil {
+		return fmt.Errorf("failed to copy original tag: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 
 	if tagPatch {
@@ -264,6 +270,7 @@ func tagUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalTag,
 	}
 
 	tagDetails, err := retryer.UpdateWithRetry()

@@ -14,6 +14,9 @@ type OptimisticLockRetryer[T any, R any] struct {
 	// The current state of the entity to update
 	Current T
 
+	// Optional: The original state of the entity before modification (for 3-way merge)
+	Original *T
+
 	// Required: The operation to perform
 	DoUpdate func(current T) (R, error)
 	// Required: Predicate to determine if the response represents a 409 Conflict
@@ -33,9 +36,9 @@ type OptimisticLockRetryer[T any, R any] struct {
 	IgnoredFields []string
 
 	// Optional: Custom conflict checking logic. Defaults to global CheckConflicts.
-	CheckConflicts func(desired, latest T, ignoredFields []string) ([]string, error)
+	CheckConflicts func(desired, latest T, original *T, ignoredFields []string) ([]string, error)
 	// Optional: Custom merge logic. Defaults to global MergeChanges.
-	MergeChanges func(desired, latest T, ignoredFields []string) (T, error)
+	MergeChanges func(desired, latest T, original *T, ignoredFields []string) (T, error)
 }
 
 // UpdateWithRetry performs an update operation with optimistic concurrency control.
@@ -84,7 +87,7 @@ func (cfg *OptimisticLockRetryer[T, R]) UpdateWithRetry() (T, error) {
 			}
 
 			// Check Semantic Conflicts
-			conflicts, err := cfg.CheckConflicts(current, latest, cfg.IgnoredFields)
+			conflicts, err := cfg.CheckConflicts(current, latest, cfg.Original, cfg.IgnoredFields)
 			if err != nil {
 				return zero, fmt.Errorf("failed to check conflicts: %w", err)
 			}
@@ -98,7 +101,7 @@ func (cfg *OptimisticLockRetryer[T, R]) UpdateWithRetry() (T, error) {
 				cfg.LogFunc("Conflict detected (409). Server version has changed but no conflicting fields. Merging and retrying... (Attempt %d/%d)\n", i+1, cfg.Attempts)
 			}
 
-			merged, err := cfg.MergeChanges(current, latest, cfg.IgnoredFields)
+			merged, err := cfg.MergeChanges(current, latest, cfg.Original, cfg.IgnoredFields)
 			if err != nil {
 				return zero, fmt.Errorf("failed to merge changes: %w", err)
 			}

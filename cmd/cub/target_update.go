@@ -110,6 +110,12 @@ func targetUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge
+	originalTarget, err := DeepCopy(currentTarget.Target)
+	if err != nil {
+		return fmt.Errorf("failed to copy original target: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 	// Handle --from-stdin or --filename with optional --replace
 	if flagPopulateModelFromStdin || flagFilename != "" {
@@ -177,6 +183,7 @@ func targetUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalTarget,
 	}
 
 	targetDetails, err := retryer.UpdateWithRetry()

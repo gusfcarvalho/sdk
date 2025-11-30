@@ -4,9 +4,8 @@
 package main
 
 import (
+	"reflect"
 	"testing"
-
-	"github.com/stretchr/testify/assert"
 )
 
 type NestedStruct struct {
@@ -22,6 +21,7 @@ type TestStruct struct {
 	Nested      NestedStruct
 	NestedPtr   *NestedStruct
 	SliceStruct []NestedStruct
+	Age         int
 }
 
 func TestCheckConflicts(t *testing.T) {
@@ -29,6 +29,7 @@ func TestCheckConflicts(t *testing.T) {
 		name          string
 		desired       *TestStruct
 		latest        *TestStruct
+		original      *TestStruct
 		ignored       []string
 		expectedPaths []string
 	}{
@@ -36,12 +37,21 @@ func TestCheckConflicts(t *testing.T) {
 			name:          "NoConflicts_Equal",
 			desired:       &TestStruct{Name: "foo", Version: 1},
 			latest:        &TestStruct{Name: "foo", Version: 1},
+			original:      &TestStruct{Name: "foo", Version: 1},
 			expectedPaths: nil,
 		},
 		{
-			name:          "Conflict_RootField",
+			name:          "NoConflict_ServerChanged_UserUnchanged",
 			desired:       &TestStruct{Name: "foo", Version: 1},
 			latest:        &TestStruct{Name: "bar", Version: 1},
+			original:      &TestStruct{Name: "foo", Version: 1},
+			expectedPaths: nil, // 3-way merge: Server change accepted
+		},
+		{
+			name:          "Conflict_RootField_BothChanged",
+			desired:       &TestStruct{Name: "baz", Version: 1},
+			latest:        &TestStruct{Name: "bar", Version: 1},
+			original:      &TestStruct{Name: "foo", Version: 1},
 			expectedPaths: []string{"Name"},
 		},
 		{
@@ -130,11 +140,16 @@ func TestCheckConflicts(t *testing.T) {
 		},
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			conflicts, err := CheckConflicts(tc.desired, tc.latest, tc.ignored)
-			assert.NoError(t, err)
-			assert.ElementsMatch(t, tc.expectedPaths, conflicts)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := CheckConflicts(tt.desired, tt.latest, &tt.original, tt.ignored)
+			if err != nil {
+				t.Errorf("CheckConflicts() error = %v", err)
+				return
+			}
+			if !reflect.DeepEqual(got, tt.expectedPaths) {
+				t.Errorf("CheckConflicts() = %v, want %v", got, tt.expectedPaths)
+			}
 		})
 	}
 }
@@ -144,8 +159,10 @@ func TestMergeChanges(t *testing.T) {
 		name     string
 		desired  *TestStruct
 		latest   *TestStruct
+		original *TestStruct
 		ignored  []string
 		expected *TestStruct
+		wantErr  bool
 	}{
 		{
 			name:     "Merge_Version",
@@ -209,13 +226,38 @@ func TestMergeChanges(t *testing.T) {
 			ignored:  []string{"Version", "Tags"},
 			expected: &TestStruct{Name: "foo", Version: 2, Tags: []string{"a"}},
 		},
+		{
+			name: "Merge_3Way_AdoptsServerChange",
+			desired: &TestStruct{
+				Name: "original", // User kept original
+				Age:  20,         // User changed Age
+			},
+			latest: &TestStruct{
+				Name: "server_changed", // Server changed Name
+				Age:  10,               // Server kept original Age
+			},
+			original: &TestStruct{
+				Name: "original",
+				Age:  10,
+			},
+			expected: &TestStruct{
+				Name: "server_changed", // Adopted from latest
+				Age:  20,               // Kept from desired
+			},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			merged, err := MergeChanges(tc.desired, tc.latest, tc.ignored)
-			assert.NoError(t, err)
-			assert.Equal(t, tc.expected, merged)
+			merged, err := MergeChanges(tc.desired, tc.latest, &tc.original, tc.ignored)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("MergeChanges() error = %v, wantErr %v", err, tc.wantErr)
+				return
+			}
+			// For maps, DeepEqual order doesn't matter, which is good
+			if !reflect.DeepEqual(merged, tc.expected) {
+				t.Errorf("MergeChanges() = %+v, want %+v", merged, tc.expected)
+			}
 		})
 	}
 }

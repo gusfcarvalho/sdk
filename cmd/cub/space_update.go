@@ -122,6 +122,12 @@ func runSingleSpaceUpdate(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge in case of conflict
+	originalSpace, err := DeepCopy(currentSpace)
+	if err != nil {
+		return fmt.Errorf("failed to copy original space: %w", err)
+	}
+
 	currentSpaceID := currentSpace.SpaceID
 
 	if isPatch {
@@ -224,6 +230,7 @@ func runSingleSpaceUpdate(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalSpace,
 	}
 
 	spaceDetails, err := retryer.UpdateWithRetry()

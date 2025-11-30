@@ -359,6 +359,12 @@ func unitUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge in case of conflict
+	originalUnit, err := DeepCopy(currentUnit)
+	if err != nil {
+		return fmt.Errorf("failed to copy original unit: %w", err)
+	}
+
 	newParams := &goclientnew.UpdateUnitParams{}
 
 	// Prepare Unit metadata
@@ -581,6 +587,7 @@ func unitUpdateCmdRun(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 			},
 			IgnoredFields: ignoredFields,
+			Original:      &originalUnit,
 		}
 		unitDetails, err = retryer.UpdateWithRetry()
 	}

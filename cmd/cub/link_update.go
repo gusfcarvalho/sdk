@@ -313,6 +313,12 @@ func linkUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge
+	originalLink, err := DeepCopy(currentLink)
+	if err != nil {
+		return fmt.Errorf("failed to copy original link: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 	currentLink.SpaceID = spaceID
 	// Handle --from-stdin or --filename with optional --replace
@@ -395,6 +401,7 @@ func linkUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalLink,
 	}
 
 	linkDetails, err := retryer.UpdateWithRetry()

@@ -245,6 +245,12 @@ func viewUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge
+	originalView, err := DeepCopy(currentView)
+	if err != nil {
+		return fmt.Errorf("failed to copy original view: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 
 	if viewPatch {
@@ -397,6 +403,7 @@ func viewUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalView,
 	}
 
 	viewDetails, err := retryer.UpdateWithRetry()

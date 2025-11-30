@@ -193,6 +193,12 @@ func changesetUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge
+	originalChangeSet, err := DeepCopy(currentChangeSet)
+	if err != nil {
+		return fmt.Errorf("failed to copy original changeset: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 
 	if changesetPatch {
@@ -279,6 +285,7 @@ func changesetUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalChangeSet,
 	}
 
 	changesetDetails, err := retryer.UpdateWithRetry()

@@ -198,6 +198,12 @@ func invocationUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge
+	originalInvocation, err := DeepCopy(currentInvocation)
+	if err != nil {
+		return fmt.Errorf("failed to copy original invocation: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 
 	if invocationPatch {
@@ -328,6 +334,7 @@ func invocationUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalInvocation,
 	}
 
 	invocationDetails, err := retryer.UpdateWithRetry()

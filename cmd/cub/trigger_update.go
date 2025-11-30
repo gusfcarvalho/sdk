@@ -279,6 +279,12 @@ func triggerUpdateCmdRun(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Capture original state for 3-way merge
+	originalTrigger, err := DeepCopy(currentTrigger.Trigger)
+	if err != nil {
+		return fmt.Errorf("failed to copy original trigger: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 
 	if triggerPatch {
@@ -472,6 +478,7 @@ func triggerUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalTrigger,
 	}
 
 	triggerDetails, err := retryer.UpdateWithRetry()

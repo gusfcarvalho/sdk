@@ -101,6 +101,13 @@ func bridgeworkerUpdateCmdRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+
+	// Capture original state for 3-way merge
+	originalBridgeworker, err := DeepCopy(currentBridgeworker)
+	if err != nil {
+		return fmt.Errorf("failed to copy original bridge worker: %w", err)
+	}
+
 	spaceID := uuid.MustParse(selectedSpaceID)
 	// Handle --from-stdin or --filename with optional --replace
 	if flagPopulateModelFromStdin || flagFilename != "" {
@@ -158,6 +165,7 @@ func bridgeworkerUpdateCmdRun(cmd *cobra.Command, args []string) error {
 			fmt.Fprintf(cmd.OutOrStderr(), format, args...)
 		},
 		IgnoredFields: ignoredFields,
+		Original:      &originalBridgeworker,
 	}
 
 	bridgeworkerDetails, err := retryer.UpdateWithRetry()

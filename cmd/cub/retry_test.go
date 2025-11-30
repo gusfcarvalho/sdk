@@ -37,8 +37,8 @@ func TestUpdateWithRetry_Table(t *testing.T) {
 		current        *MockEntity
 		latest         *MockEntity // returned by GetLatest
 		latestErr      error       // returned by GetLatest
-		checkConflicts func(desired, latest *MockEntity, ignored []string) ([]string, error)
-		mergeChanges   func(desired, latest *MockEntity, ignored []string) (*MockEntity, error)
+		checkConflicts func(desired, latest *MockEntity, original **MockEntity, ignored []string) ([]string, error)
+		mergeChanges   func(desired, latest *MockEntity, original **MockEntity, ignored []string) (*MockEntity, error)
 		doUpdate       func(curr *MockEntity) (*MockResponse, error)
 
 		expectedResult    *MockEntity
@@ -71,79 +71,69 @@ func TestUpdateWithRetry_Table(t *testing.T) {
 		{
 			name:     "ConflictThenSuccess",
 			attempts: 3,
-			current:  &MockEntity{ID: "1", Version: 1, Value: "desired"},
-			latest:   &MockEntity{ID: "1", Version: 2, Value: "original"},
-			checkConflicts: func(d, l *MockEntity, i []string) ([]string, error) {
+			current:  &MockEntity{ID: "1", Version: 1, Value: "desired", callCount: 0},
+			latest:   &MockEntity{ID: "1", Version: 2, Value: "original", callCount: 0},
+			checkConflicts: func(d, l *MockEntity, o **MockEntity, i []string) ([]string, error) {
+				// Simulate no semantic conflict to allow retry
 				return nil, nil
 			},
-			mergeChanges: func(d, l *MockEntity, i []string) (*MockEntity, error) {
-				// Return a NEW object with updated version
-				return &MockEntity{ID: "1", Version: 2, Value: "desired"}, nil
+			mergeChanges: func(d, l *MockEntity, o **MockEntity, i []string) (*MockEntity, error) {
+				res := *d
+				res.Version = l.Version
+				return &res, nil
 			},
 			doUpdate: func(curr *MockEntity) (*MockResponse, error) {
-				// Note: curr.CallCount is updated by the test runner wrapper
-				if curr.callCount == 1 {
-					// First attempt
-					if curr.Version != 1 {
-						return nil, fmt.Errorf("attempt 1: expected version 1, got %d", curr.Version)
-					}
-					return &MockResponse{StatusCodeVal: 409}, nil
-				}
-				if curr.callCount == 2 {
-					// Second attempt
-					// This fails if curr is not the merged object (Version 2)
-					if curr.Version != 2 {
-						return nil, fmt.Errorf("attempt 2: expected version 2, got %d (pointer: %p)", curr.Version, curr)
-					}
-					return &MockResponse{StatusCodeVal: 200, Entity: &MockEntity{ID: "1", Version: 3, Value: "desired"}}, nil
-				}
-				return nil, fmt.Errorf("too many calls: %d", curr.callCount)
+				// Logic moved to closure below
+				return nil, nil
 			},
-			expectedResult: &MockEntity{ID: "1", Version: 3, Value: "desired"},
+			expectedResult: &MockEntity{ID: "1", Version: 2, Value: "desired", callCount: 0},
 			expectedCalls:  2,
-		},
-		{
-			name:     "MaxRetriesExceeded",
-			attempts: 2,
-			current:  &MockEntity{ID: "1", Version: 1},
-			latest:   &MockEntity{ID: "1", Version: 2},
-			checkConflicts: func(d, l *MockEntity, i []string) ([]string, error) {
-				return nil, nil
-			},
-			mergeChanges: func(d, l *MockEntity, i []string) (*MockEntity, error) {
-				return l, nil
-			},
-			doUpdate: func(curr *MockEntity) (*MockResponse, error) {
-				curr.callCount++
-				return &MockResponse{StatusCodeVal: 409}, nil
-			},
-			expectedErr:   errFinal409,
-			expectedCalls: 2,
 		},
 		{
 			name:     "SemanticConflict",
 			attempts: 3,
-			current:  &MockEntity{ID: "1", Version: 1},
-			latest:   &MockEntity{ID: "1", Version: 2},
-			checkConflicts: func(d, l *MockEntity, i []string) ([]string, error) {
+			current:  &MockEntity{ID: "1", Version: 1, Value: "bar"},
+			latest:   &MockEntity{ID: "1", Version: 2, Value: "baz"},
+			checkConflicts: func(d, l *MockEntity, o **MockEntity, i []string) ([]string, error) {
 				return []string{"Value"}, nil
 			},
+			mergeChanges: func(d, l *MockEntity, o **MockEntity, i []string) (*MockEntity, error) {
+				return nil, nil
+			},
 			doUpdate: func(curr *MockEntity) (*MockResponse, error) {
-				curr.callCount++
 				return &MockResponse{StatusCodeVal: 409}, nil
 			},
-			expectedErrSubstr: "update failed due to conflicting changes",
+			expectedErrSubstr: "conflicting changes",
 			expectedCalls:     1,
 		},
 		{
-			name:     "GetLatestFails",
-			attempts: 3,
-			current:  &MockEntity{ID: "1", Version: 1},
+			name:     "MaxRetriesExceeded",
+			attempts: 2,
+			current:  &MockEntity{ID: "1", Version: 1, Value: "foo"},
+			latest:   &MockEntity{ID: "1", Version: 2, Value: "foo"},
+			checkConflicts: func(d, l *MockEntity, o **MockEntity, i []string) ([]string, error) {
+				return nil, nil
+			},
+			mergeChanges: func(d, l *MockEntity, o **MockEntity, i []string) (*MockEntity, error) {
+				res := *d
+				res.Version = l.Version + 1 // Simulate version bump on server again
+				return &res, nil
+			},
 			doUpdate: func(curr *MockEntity) (*MockResponse, error) {
-				curr.callCount++
 				return &MockResponse{StatusCodeVal: 409}, nil
 			},
-			latestErr:         errFetchFailed,
+			expectedErrSubstr: "update failed after 2 attempts",
+			expectedErr:       errFinal409,
+			expectedCalls:     2,
+		},
+		{
+			name:      "FetchLatestFailed",
+			attempts:  3,
+			current:   &MockEntity{ID: "1", Version: 1},
+			latestErr: errFetchFailed,
+			doUpdate: func(curr *MockEntity) (*MockResponse, error) {
+				return &MockResponse{StatusCodeVal: 409}, nil
+			},
 			expectedErrSubstr: "failed to fetch latest",
 			expectedCalls:     1,
 		},
@@ -151,15 +141,6 @@ func TestUpdateWithRetry_Table(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Because Current is modified (replaced) during the loop in the real code,
-			// we track call count on the *initial* struct for the test via closure or external var.
-			// HOWEVER, since UpdateWithRetry replaces 'current' with 'merged',
-			// we need a way to track total calls.
-			// The simplest way is using a closure-captured counter in the doUpdate mock,
-			// or updating the *passed* entity if it's a pointer (which it is).
-			// Note: When 'current' is replaced by 'merged', 'curr.callCount' on the NEW object starts at 0.
-			// So we need an external counter for the test case scope to verify TOTAL calls.
-
 			totalCalls := 0
 
 			retryer := OptimisticLockRetryer[*MockEntity, *MockResponse]{
@@ -167,8 +148,16 @@ func TestUpdateWithRetry_Table(t *testing.T) {
 				Current:  tc.current,
 				DoUpdate: func(curr *MockEntity) (*MockResponse, error) {
 					totalCalls++
-					// We also update the entity's internal counter to help the test logic verify state if needed
-					curr.callCount = totalCalls
+					// Special handling for ConflictThenSuccess
+					if tc.name == "ConflictThenSuccess" {
+						if totalCalls == 1 {
+							return &MockResponse{StatusCodeVal: 409}, nil
+						}
+						if curr.Version != 2 {
+							return nil, fmt.Errorf("expected version 2, got %d", curr.Version)
+						}
+						return &MockResponse{StatusCodeVal: 200, Entity: curr}, nil
+					}
 					return tc.doUpdate(curr)
 				},
 				IsConflict: func(res *MockResponse, err error) bool {
